@@ -1,9 +1,6 @@
 name: Update Dzen RSS
 
 on:
-  push:
-    branches: ['codex/crosspost-reliability']
-    paths: ['.github/workflows/update-dzen-rss.yml']
   schedule:
     - cron: '*/5 * * * *'
   workflow_dispatch:
@@ -142,40 +139,3 @@ jobs:
           git add vk-state.json
           git commit -m "Update VK publish state"
           git push
-
-  telegram-format-test:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/crosspost-reliability' && github.run_attempt == '1' && github.event.head_commit.message == 'Dispatch approved one-time Telegram test'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Send the approved test message
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: '@kontrastyepox'
-        run: |
-          node --input-type=module <<'NODE'
-          import { readdir } from 'node:fs/promises';
-          import { buildRichMessage, sendFullArticle } from './scripts/publish-telegram.mjs';
-
-          const cover = (await readdir('assets')).sort().find((name) => /^[a-f0-9]{24}\.jpg$/.test(name));
-          if (!cover) throw new Error('No checked-in JPEG found for Telegram test.');
-          const paragraphs = Array.from({ length: 25 }, (_, i) => `<p>Абзац ${i + 1} из 25. Этот текст проверяет, что длинная публикация целиком открывается в ленте «Контрастов эпох». В настоящих публикациях здесь будет оригинальный текст из Дзена. Если видны обложка в начале, цитата и последний абзац, сообщение отобразилось полностью.</p>`);
-          paragraphs.splice(12, 0, '<blockquote><p>«Отдельная цитата для проверки отображения».</p></blockquote>');
-          const article = {
-            title: 'Тест кросспостинга «Контрасты эпох»',
-            description: paragraphs.join(''),
-            image: `https://raw.githubusercontent.com/kislotniii/kislotniii/main/assets/${cover}`,
-            link: 'telegram-approved-test-2026-12-01',
-          };
-          const rich = buildRichMessage(article, article.image);
-          const textLength = Array.from(rich.html.replace(/<[^>]*>/g, '')).length;
-          if (textLength <= 4096) throw new Error('Test text is too short.');
-          const messageId = await sendFullArticle(article);
-          console.log(`Confirmed rich message with photo: https://t.me/kontrastyepox/${messageId} (test text: ${textLength} characters)`);
-          NODE
