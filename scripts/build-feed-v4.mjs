@@ -5,7 +5,6 @@ const CHANNEL_URL = 'https://dzen.ru/kodistori1';
 const FEED_URL = 'https://raw.githubusercontent.com/kislotniii/kislotniii/main/feed.xml';
 const STATE_PATH = new URL('../state.json', import.meta.url);
 const FEED_PATH = new URL('../feed.xml', import.meta.url);
-const RECOVERY_URL = 'https://dzen.ru/a/aoVi01c91GQkz-sh';
 const BRIDGE_URL = 'https://rss.mabinsight.co.uk/?action=display&bridge=YandexZenBridge&channelURL=https%3A%2F%2Fdzen.ru%2Fkodistori1&limit=30&format=Atom';
 const USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -252,15 +251,15 @@ async function scrapeArticle(browser, item) {
   }
 }
 
-function buildFeed(item) {
-  const itemXml = item ? (() => {
+function buildFeed(items, queuedUrls) {
+  const itemXml = items.map((item) => {
     const date = Number.isNaN(Date.parse(item.publishedAt)) ? new Date() : new Date(item.publishedAt);
     const image = item.image ? xmlEscape(item.image) : '';
     const media = image ? `\n      <media:content url="${image}" medium="image" type="image/jpeg" />\n      <media:thumbnail url="${image}" />\n      <enclosure url="${image}" length="0" type="image/jpeg" />` : '';
-    return `    <item>\n      <title>${xmlEscape(item.title)}</title>\n      <link>${xmlEscape(item.url)}</link>\n      <guid isPermaLink="true">${xmlEscape(item.url)}</guid>\n      <pubDate>${date.toUTCString()}</pubDate>\n      <description>${cdata(item.html)}</description>\n      <content:encoded>${cdata(item.html)}</content:encoded>${media}\n    </item>`;
-  })() : '';
+    return `    <item>\n      ${queuedUrls.has(item.url) ? '<dzen:queued>true</dzen:queued>\n      ' : ''}<title>${xmlEscape(item.title)}</title>\n      <link>${xmlEscape(item.url)}</link>\n      <guid isPermaLink="true">${xmlEscape(item.url)}</guid>\n      <pubDate>${date.toUTCString()}</pubDate>\n      <description>${cdata(item.html)}</description>\n      <content:encoded>${cdata(item.html)}</content:encoded>${media}\n    </item>`;
+  }).join('\n');
 
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:media="http://search.yahoo.com/mrss/" xmlns:atom="http://www.w3.org/2005/Atom">\n  <channel>\n    <title>КОНТРАСТЫ ЭПОХ — Дзен</title>\n    <link>${xmlEscape(CHANNEL_URL)}</link>\n    <description>Новая статья канала «КОНТРАСТЫ ЭПОХ» для импорта в VK.</description>\n    <language>ru</language>\n    <lastBuildDate>${new Date().toUTCString()}</lastBuildDate>\n    <atom:link href="${xmlEscape(FEED_URL)}" rel="self" type="application/rss+xml" />\n${itemXml}\n  </channel>\n</rss>\n`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:media="http://search.yahoo.com/mrss/" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dzen="urn:kontrastyepox:crosspost">\n  <channel>\n    <title>КОНТРАСТЫ ЭПОХ — Дзен</title>\n    <link>${xmlEscape(CHANNEL_URL)}</link>\n    <description>Новая статья канала «КОНТРАСТЫ ЭПОХ» для импорта в VK.</description>\n    <language>ru</language>\n    <lastBuildDate>${new Date().toUTCString()}</lastBuildDate>\n    <atom:link href="${xmlEscape(FEED_URL)}" rel="self" type="application/rss+xml" />\n${itemXml}\n  </channel>\n</rss>\n`;
 }
 
 async function loadState() {
@@ -270,17 +269,18 @@ async function loadState() {
       initialized: Boolean(state.initialized),
       seen: Array.isArray(state.seen) ? [...new Set(state.seen.map(normalizeUrl).filter(Boolean))] : [],
       items: Array.isArray(state.items) ? state.items : [],
+      queuedUrls: new Set(state.queuedUrls ?? []),
     };
-  } catch {
-    return { initialized: false, seen: [], items: [] };
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return { initialized: false, seen: [], items: [], queuedUrls: new Set() };
   }
 }
 
-async function saveState(state, feedItem = null) {
-  state.seen = [...new Set(state.seen.map(normalizeUrl).filter(Boolean))].slice(-500);
-  state.items = feedItem ? [feedItem] : [];
-  await fs.writeFile(STATE_PATH, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
-  await fs.writeFile(FEED_PATH, buildFeed(feedItem), 'utf8');
+async function saveState(state) {
+  state.seen = [...new Set(state.seen.map(normalizeUrl).filter(Boolean))];
+  await fs.writeFile(STATE_PATH, `${JSON.stringify({ ...state, queuedUrls: [...state.queuedUrls] }, null, 2)}\n`, 'utf8');
+  await fs.writeFile(FEED_PATH, buildFeed(state.items, state.queuedUrls), 'utf8');
 }
 
 async function main() {
@@ -296,34 +296,28 @@ async function main() {
     if (!state.initialized) {
       state.initialized = true;
       state.seen = currentUrls;
-      await saveState(state, null);
+      await saveState(state);
       console.log(`Bootstrap complete: seeded ${currentUrls.length} existing article(s).`);
       return;
     }
 
     const seen = new Set(state.seen);
-    let fresh = current.filter((item) => !seen.has(normalizeUrl(item.url)));
-
-    if (!fresh.length && !state.items?.length) {
-      const recovery = current.find((item) => normalizeUrl(item.url) === RECOVERY_URL);
-      if (recovery) {
-        console.log(`Recovering skipped article: ${RECOVERY_URL}`);
-        fresh = [recovery];
-      }
-    }
+    const fresh = current.filter((item) => !seen.has(normalizeUrl(item.url)));
 
     console.log(`New article(s): ${fresh.length}`);
 
     if (!fresh.length) {
-      const currentFeedItem = state.items?.[0] || null;
-      await saveState(state, currentFeedItem);
+      await saveState(state);
       return;
     }
 
-    const newest = fresh[0];
-    const full = await scrapeArticle(browser, newest);
-    state.seen.push(...fresh.map((x) => normalizeUrl(x.url)));
-    await saveState(state, full);
+    const oldest = fresh.at(-1);
+    const full = await scrapeArticle(browser, oldest);
+    if (!full.image) throw new Error(`Article cover missing: ${full.url}`);
+    state.seen.push(full.url);
+    state.items.unshift(full);
+    state.queuedUrls.add(full.url);
+    await saveState(state);
     console.log(`Exposed exactly one new article: ${full.title} at ${full.publishedAt}`);
   } finally {
     await browser.close();
