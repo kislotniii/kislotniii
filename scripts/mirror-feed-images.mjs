@@ -19,7 +19,10 @@ function assetName(url, contentType = '') {
   return `${hash}${ext}`;
 }
 
-async function mirror(url) {
+async function mirror(url, assets) {
+  const key = assetName(url).slice(0, -4);
+  const existing = assets.get(key);
+  if (existing) return `${RAW_BASE}/${existing}`;
   const response = await fetch(url, {
     headers: {
       'user-agent': 'Mozilla/5.0',
@@ -27,11 +30,13 @@ async function mirror(url) {
       referer: 'https://dzen.ru/',
     },
     redirect: 'follow',
+    signal: AbortSignal.timeout(30000),
   });
   if (!response.ok) throw new Error(`Image HTTP ${response.status}: ${url}`);
   const contentType = response.headers.get('content-type') || 'image/jpeg';
+  if (!contentType.startsWith('image/')) throw new Error(`Unexpected content type: ${contentType}`);
   const name = assetName(url, contentType);
-  const filePath = path.join(new URL(ASSETS_DIR).pathname, name);
+  const filePath = new URL(name, ASSETS_DIR);
   const bytes = Buffer.from(await response.arrayBuffer());
   if (bytes.length < 1000) throw new Error(`Image too small (${bytes.length} bytes): ${url}`);
   await fs.writeFile(filePath, bytes);
@@ -47,10 +52,11 @@ async function main() {
     return;
   }
 
+  const assets = new Map((await fs.readdir(ASSETS_DIR)).map((name) => [path.parse(name).name, name]));
   let changed = 0;
   for (const url of urls) {
     try {
-      const local = await mirror(url);
+      const local = await mirror(url, assets);
       xml = xml.split(url).join(local);
       changed++;
       console.log(`Mirrored image: ${local}`);
