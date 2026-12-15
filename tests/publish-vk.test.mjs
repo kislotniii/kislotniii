@@ -142,3 +142,12 @@ test('failed community photo upload stops before posting', async t => {
   await assert.rejects(publishArticle(article, 'community'), /Image download failed/);
   assert.ok(!calls.some(c => c.url.endsWith('/wall.post')));
 });
+
+test('omits Dzen recommendation images and keeps only one copy of a duplicated photo caption', () => {
+  const parsed = parseFeed(`<rss><item><title>Поэт</title><link>https://dzen.ru/a/test</link>
+    <content:encoded><![CDATA[<p>Текст.</p><figure><img src="https://images.test/1.jpg"><figcaption>Анна </figcaption></figure>
+    <div>Анна</div><p>Повтор</p><p>Повтор</p><a href="https://dzen.ru/a/another"><div><img src="https://images.test/2.jpg"></div>Другая статья</a>]]></content:encoded>
+    </item></rss>`);
+  assert.deepEqual(parsed.images, ['https://images.test/1.jpg']);
+  assert.equal(buildMessage(parsed), `Поэт\n\nТекст.\n\nАнна\n\nПовтор\n\nПовтор\n\n${cta}`);
+});
