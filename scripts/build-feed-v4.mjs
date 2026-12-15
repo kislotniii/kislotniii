@@ -86,6 +86,20 @@ async function listArticlesFromBridge() {
 async function listArticlesFromChannel(browser) {
   const page = await openPage(browser, CHANNEL_URL);
   try {
+    // The first navigation may still be exchanging login redirects or rendering the feed.
+    // Reopen the public channel in the same browser context if the cards never appeared.
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        await page.waitForSelector('a[href*="/a/"]', {timeout: 18000});
+        if (new URL(page.url()).hostname === 'dzen.ru') break;
+      } catch {
+        console.warn('Channel still loading on attempt', attempt, new URL(page.url()).hostname);
+      }
+      if (attempt < 3) {
+        await page.goto(CHANNEL_URL, {waitUntil:'domcontentloaded', timeout:60000});
+      }
+    }
+    if (new URL(page.url()).hostname !== 'dzen.ru') throw Error('The public Dzen channel did not load');
     for (let i = 0; i < 7; i++) {
       await page.evaluate((y) => window.scrollTo(0, y), i * 1000);
       await sleep(300);
