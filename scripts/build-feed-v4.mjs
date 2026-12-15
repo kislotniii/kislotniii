@@ -1,11 +1,11 @@
 import fs from 'node:fs/promises';
 import puppeteer from 'puppeteer-core';
+import { discover, delivered, predatesStart } from './telegram-queue.mjs';
 
 const CHANNEL_URL = 'https://dzen.ru/kodistori1';
 const FEED_URL = 'https://raw.githubusercontent.com/kislotniii/kislotniii/main/feed.xml';
 const STATE_PATH = new URL('../state.json', import.meta.url);
 const FEED_PATH = new URL('../feed.xml', import.meta.url);
-const RECOVERY_URL = 'https://dzen.ru/a/aoVi01c91GQkz-sh';
 const BRIDGE_URL = 'https://rss.mabinsight.co.uk/?action=display&bridge=YandexZenBridge&channelURL=https%3A%2F%2Fdzen.ru%2Fkodistori1&limit=30&format=Atom';
 const USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -263,72 +263,38 @@ function buildFeed(item) {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:media="http://search.yahoo.com/mrss/" xmlns:atom="http://www.w3.org/2005/Atom">\n  <channel>\n    <title>КОНТРАСТЫ ЭПОХ — Дзен</title>\n    <link>${xmlEscape(CHANNEL_URL)}</link>\n    <description>Новая статья канала «КОНТРАСТЫ ЭПОХ» для импорта в VK.</description>\n    <language>ru</language>\n    <lastBuildDate>${new Date().toUTCString()}</lastBuildDate>\n    <atom:link href="${xmlEscape(FEED_URL)}" rel="self" type="application/rss+xml" />\n${itemXml}\n  </channel>\n</rss>\n`;
 }
 
-async function loadState() {
-  try {
-    const state = JSON.parse(await fs.readFile(STATE_PATH, 'utf8'));
-    return {
-      initialized: Boolean(state.initialized),
-      seen: Array.isArray(state.seen) ? [...new Set(state.seen.map(normalizeUrl).filter(Boolean))] : [],
-      items: Array.isArray(state.items) ? state.items : [],
-    };
-  } catch {
-    return { initialized: false, seen: [], items: [] };
-  }
-}
-
-async function saveState(state, feedItem = null) {
-  state.seen = [...new Set(state.seen.map(normalizeUrl).filter(Boolean))].slice(-500);
-  state.items = feedItem ? [feedItem] : [];
-  await fs.writeFile(STATE_PATH, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
-  await fs.writeFile(FEED_PATH, buildFeed(feedItem), 'utf8');
-}
-
 async function main() {
+  const state = JSON.parse(await fs.readFile(STATE_PATH, 'utf8'));
+  const delivery = JSON.parse(await fs.readFile(new URL('../telegram-state.json', import.meta.url), 'utf8'));
+  if (!Array.isArray(state.seen) || !Array.isArray(state.items)) throw Error('Invalid Dzen state');
   const executablePath = await findChrome();
-  console.log(`Using browser: ${executablePath}`);
   const browser = await puppeteer.launch({ executablePath, headless: true, args: ['--no-sandbox','--disable-setuid-sandbox','--disable-dev-shm-usage','--disable-gpu'] });
-
   try {
-    const state = await loadState();
     const current = await listArticles(browser);
-    const currentUrls = current.map((x) => normalizeUrl(x.url));
-
-    if (!state.initialized) {
-      state.initialized = true;
-      state.seen = currentUrls;
-      await saveState(state, null);
-      console.log(`Bootstrap complete: seeded ${currentUrls.length} existing article(s).`);
-      return;
-    }
-
-    const seen = new Set(state.seen);
-    let fresh = current.filter((item) => !seen.has(normalizeUrl(item.url)));
-
-    if (!fresh.length && !state.items?.length) {
-      const recovery = current.find((item) => normalizeUrl(item.url) === RECOVERY_URL);
-      if (recovery) {
-        console.log(`Recovering skipped article: ${RECOVERY_URL}`);
-        fresh = [recovery];
+    if (!current.some(row => /^https:\/\/dzen\.ru\/a\/[A-Za-z0-9_-]+$/.test(row.url))) throw Error('No valid Dzen articles');
+    const next = discover(state, current);
+    if (!state.monitoringSince) console.log('Bootstrap: existing Dzen articles excluded from Telegram.');
+    // Keep the last RSS item until Telegram confirms it. Do not skip a failed delivery.
+    let item = next.items[0];
+    if (delivered(item?.url, next, delivery)) {
+      while (next.pending.length) {
+        const row = next.pending.shift();
+        if (delivered(row.url, next, delivery)) continue;
+        const full = await scrapeArticle(browser, row);
+        if (predatesStart(full, next)) continue;
+        item = full;
+        next.items = [full];
+        break;
       }
     }
-
-    console.log(`New article(s): ${fresh.length}`);
-
-    if (!fresh.length) {
-      const currentFeedItem = state.items?.[0] || null;
-      await saveState(state, currentFeedItem);
-      return;
+    if (item && (item.url !== state.items[0]?.url || !delivered(item.url, next, delivery))) {
+      await fs.writeFile(FEED_PATH, buildFeed(item), 'utf8');
     }
-
-    const newest = fresh[0];
-    const full = await scrapeArticle(browser, newest);
-    state.seen.push(...fresh.map((x) => normalizeUrl(x.url)));
-    await saveState(state, full);
-    console.log(`Exposed exactly one new article: ${full.title} at ${full.publishedAt}`);
+    await fs.writeFile(STATE_PATH, JSON.stringify(next, null, 2)+'\n', 'utf8');
+    console.log('Dzen queue:', next.pending.length, 'waiting');
   } finally {
     await browser.close();
   }
 }
 
 main().catch((error) => { console.error(error?.stack || error); process.exit(1); });
-
