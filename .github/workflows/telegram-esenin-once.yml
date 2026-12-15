@@ -1,0 +1,83 @@
+name: Publish the approved Telegram test once
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/telegram-esenin-once.yml']
+permissions:
+  contents: write
+concurrency:
+  group: dzen-rss-updater
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.run_attempt == '1' && github.event.before == 'a03f4c4ad30c02d579fb9551857f0a96265784fe'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            scripts/publish-telegram.mjs
+            scripts/publish-vk.mjs
+            scripts/telegram-queue.mjs
+            assets/395e9a343a12c7e7867981f4.png
+            feed.xml
+            state.json
+            telegram-state.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify the selected article and publisher
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          sha256sum --check <<'CHECK'
+          d74be4b4d663dde270090d574e12275f6c3c90aefaa73070b23390e2cbf0173d  scripts/publish-telegram.mjs
+          311ed5f87af808f8bde084b51292e6089262032a0a102e6c4ce0baa27e55ff7d  scripts/publish-vk.mjs
+          a6acc79f863821975f2f5c78055d99e1288450e22409a710c765a383d8dd646d  scripts/telegram-queue.mjs
+          2c70debcd565437ab8c55f3087cf97049013da37fc5ba8505b1b997a49ec6849  feed.xml
+          52e5be2191248b689e67323a34119e4776c2c3522fb5beebb671d5e05e2bbc27  assets/395e9a343a12c7e7867981f4.png
+          CHECK
+      - name: Deliver one silent Telegram rich message and check the receipt
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          import {createHash} from 'node:crypto';
+          import {parseFeed} from './scripts/publish-vk.mjs';
+          import {deliver} from './scripts/publish-telegram.mjs';
+          const source = JSON.parse(fs.readFileSync('state.json','utf8'));
+          const state = JSON.parse(fs.readFileSync('telegram-state.json','utf8'));
+          const item = parseFeed(fs.readFileSync('feed.xml','utf8'));
+          assert.equal(item.link,'https://dzen.ru/a/ax7_rypwxEarWvVJ');
+          assert.equal(source.baselineUrl,item.link);
+          assert.ok(!state.inFlight && !state.sent?.[item.link] && state.lastPublishedUrl !== item.link);
+          const request = globalThis.fetch;
+          let count=0, receipt, submitted;
+          globalThis.fetch = async (url, init) => {
+            assert.ok(++count === 1 && url.endsWith('/sendRichMessage'));
+            const body=init.body;
+            assert.equal(body.get('chat_id'),'@kontrastyepox');
+            assert.equal(createHash('sha256').update(body.get('rich_message')).digest('hex'),'3b5f8f321f2d9ced25ad4c6672e9502ed883b8114c7f75ad621d87250a4f80e6');
+            submitted=JSON.parse(body.get('rich_message')).blocks;
+            body.set('disable_notification','true');
+            const res=await request(url,init);
+            receipt=await res.clone().json().catch(()=>null);
+            return res;
+          };
+          await deliver(item,{...source,baselineUrl:''},state);
+          function plain(t) {return typeof t==='string'?t:Array.isArray(t)?t.map(plain).join(''):t?.text?plain(t.text):''}
+          const blocks=receipt?.result?.rich_message?.blocks||[];
+          const matched = blocks.length===submitted.length && blocks.every((b,i)=>b.type===submitted[i].type && plain(b.text)===plain(submitted[i].text));
+          console.log('Telegram receipt',JSON.stringify({
+            id:receipt?.result?.message_id, channel:receipt?.result?.chat?.username, requests:count,
+            firstPhoto:!!blocks[0]?.photo?.length, paragraphs:blocks.filter(b=>b.type==='paragraph').length, matched,
+            titleMatches:plain(blocks[1]?.text)===submitted[1].text,
+            fullText:blocks.filter(b=>b.type==='paragraph').map(b=>plain(b.text)).join('\n')===submitted.filter(b=>b.type==='paragraph').map(b=>plain(b.text)).join('\n'),
+            footerLink:JSON.stringify(blocks.at(-1)||{}).includes('https://t.me/kontrastyepox')
+          }));
+          NODE
