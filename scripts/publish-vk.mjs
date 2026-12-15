@@ -78,14 +78,26 @@ function stripDzenRecommendations(html = '') {
   );
 }
 
+function stripPhotoCaptions(html) {
+  // Dzen often mirrors a figcaption in a sibling div outside several wrappers.
+  // Compare only that adjacent block, never filter matching names globally.
+  const normalize = value => decodeHtml(value).replace(/\s+/g, ' ').trim();
+  const pieces = html.split(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption\s*>/gi);
+  for (let i = 1; i < pieces.length; i += 2) {
+    const caption = normalize(pieces[i]);
+    pieces[i] = '\n\n';
+    // Keep surrounding wrappers and any real paragraph that follows the photo.
+    pieces[i + 1] = pieces[i + 1].replace(
+      /^((?:\s*<\/(?:figure|div|picture|a)>)*\s*)<(div|p)\b[^>]*>((?:(?!<\/?(?:div|p|figure|figcaption)\b)[\s\S])*?)<\/\2\s*>/i,
+      (block, wrappers, tag, text) => normalize(text) === caption ? wrappers : block
+    );
+  }
+  return pieces.join('');
+}
+
 function cleanArticleBody(article) {
-  const html = stripDzenRecommendations(article.description);
-  // Dzen can repeat the same caption just outside the figure.
-  const captions = new Set(Array.from(html.matchAll(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/gi),
-    match => decodeHtml(match[1])));
-  let body = decodeHtml(html).split('\n\n')
-    .filter((block, i, blocks) => !captions.has(block) || blocks[i - 1] !== block)
-    .join('\n\n').trim();
+  const html = stripPhotoCaptions(stripDzenRecommendations(article.description));
+  let body = decodeHtml(html);
   if (body.startsWith(article.title)) {
     body = body.slice(article.title.length).trim();
   }
