@@ -88,3 +88,11 @@ test('Esenin-sized article fits one MAX album, with the original cover',async()=
   assert.ok(prepared.files.every(f=>f.bytes.length>1000));
   console.log('MAX sample: '+prepared.files.length+' images in one post');
 });
+
+test('photo captions are absent from both short MAX posts and long cards',()=>{
+  const description = '<p>Начало.</p><figure><figcaption>Снимок</figcaption></figure><div>Снимок</div><p>Конец.</p>';
+  assert.equal(formatMax({...article,description}).text, 'Заголовок\n\nНачало.\n\nКонец.');
+  const long = formatMax({...article,description:description+'<p>'+'А'.repeat(4100)+'</p>'});
+  assert.ok(long.pages.length);
+  assert.ok(!long.pages.join('').includes('Снимок'));
+});
