@@ -1,7 +1,8 @@
-name: Update Dzen RSS
+name: Dzen to Telegram
 
 on:
   push:
+    branches: [main]
     paths:
       - 'scripts/**'
       - 'package.json'
@@ -22,81 +23,45 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Checkout
+      - name: Read current queue after waiting for any previous run
         uses: actions/checkout@v4
+        with:
+          ref: main
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
+      - name: Test the single-message publisher without network access
+        run: node --test --test-reporter=dot tests/telegram.test.mjs
 
-      - name: Check Dzen discovery source
-        run: node scripts/check-dzen-discovery.mjs
-
-      - name: Commit Dzen discovery check
+      - name: Install Dzen reader
         run: |
-          if [ -z "$(git status --porcelain -- dzen-discovery-check.json)" ]; then
-            echo "No Dzen discovery check changes"
-          else
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add dzen-discovery-check.json
-            git commit -m "Update Dzen discovery check"
-            git push
-          fi
-
-      - name: Build RSS feed
-        run: npm run update-feed
-
-      - name: Commit feed updates
-        run: |
-          if git diff --quiet -- feed.xml state.json assets; then
-            echo "No feed changes"
-          else
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add feed.xml state.json assets
-            git commit -m "Update Dzen RSS"
-            git push
-          fi
-
-      - name: Verify VK connection and photo upload
-        env:
-          VK_ACCESS_TOKEN: ${{ secrets.VK_ACCESS_TOKEN }}
-          VK_USER_ACCESS_TOKEN: ${{ secrets.VK_USER_ACCESS_TOKEN }}
-          VK_GROUP_ID: '240532552'
-        run: node scripts/verify-vk.mjs
-
-      - name: Commit VK check
-        run: |
-          if [ -z "$(git status --porcelain -- vk-check.json)" ]; then
-            echo "No VK check changes"
-          else
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add vk-check.json
-            git commit -m "Update VK connection check"
-            git push
-          fi
-
-      - name: Publish to VK
-        env:
-          VK_ACCESS_TOKEN: ${{ secrets.VK_ACCESS_TOKEN }}
-          VK_USER_ACCESS_TOKEN: ${{ secrets.VK_USER_ACCESS_TOKEN }}
-          VK_GROUP_ID: '240532552'
-        run: npm run publish-vk
-
-      - name: Commit VK state
-        run: |
-          if git diff --quiet -- vk-state.json; then
-            echo "No VK state changes"
-            exit 0
-          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add vk-state.json
-          git commit -m "Update VK publish state"
-          git push
+          npm install --ignore-scripts --no-audit --no-fund
+
+      - name: Check Telegram administrator access
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: '@kontrastyepox'
+        run: |
+          node scripts/verify-telegram.mjs
+          node -e "const t=require('./telegram-check.json'); if (!t.ok || !t.canPost || t.channel !== '@kontrastyepox' || t.bot.toLowerCase() !== '@dzen_jesusbot') process.exit(1)"
+
+      - name: Discover new Dzen articles and mirror the next cover
+        run: npm run update-feed
+
+      - name: Persist the queue and RSS before sending
+        run: |
+          git add state.json feed.xml assets
+          if ! git diff --cached --quiet; then
+            git add telegram-check.json
+            git commit -m "Update Dzen queue and Telegram readiness"
+            git push origin HEAD:main
+          fi
+
+      - name: Send a single Telegram post for a new article only
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: npm run publish-telegram
