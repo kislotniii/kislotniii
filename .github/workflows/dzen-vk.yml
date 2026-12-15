@@ -1,0 +1,73 @@
+name: Dzen to VK
+
+on:
+  workflow_run:
+    workflows: ['Dzen to Telegram']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'check — проверка, enable — включить с новой статьи, disable — отключить, resume — продолжить после проверки фото'
+        required: true
+        type: choice
+        options: [check, enable, disable, resume]
+        default: check
+
+concurrency:
+  group: dzen-vk-only
+  cancel-in-progress: false
+permissions:
+  contents: write
+
+jobs:
+  vk:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Skip unattended runs until the photo key is configured
+        id: ready
+        env:
+          HAS_USER_KEY: ${{ secrets.VK_USER_ACCESS_TOKEN != '' }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$HAS_USER_KEY" == true ]]; then
+            echo "ready=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.ready.outputs.ready == 'yes'
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        if: steps.ready.outputs.ready == 'yes'
+        with:
+          node-version: '22'
+      - name: Test with mocked VK
+        if: steps.ready.outputs.ready == 'yes'
+        run: node --test tests/publish-vk.test.mjs tests/vk-queue.test.mjs
+      - name: Check access or process one new article
+        if: steps.ready.outputs.ready == 'yes'
+        env:
+          MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'run' }}
+          VK_USER_ACCESS_TOKEN: ${{ secrets.VK_USER_ACCESS_TOKEN }}
+          VK_ACCESS_TOKEN: ${{ secrets.VK_ACCESS_TOKEN }}
+        run: |
+          case "$MODE" in
+            check) node scripts/verify-vk.mjs ;;
+            enable|resume) node scripts/verify-vk.mjs && node scripts/vk-queue.mjs "$MODE" ;;
+            disable|run) node scripts/vk-queue.mjs "$MODE" ;;
+            *) exit 1 ;;
+          esac
+      - name: Persist only the VK queue
+        if: steps.ready.outputs.ready == 'yes'
+        run: |
+          git add vk-state.json
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Update VK article queue"
+            git restore vk-check.json
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
