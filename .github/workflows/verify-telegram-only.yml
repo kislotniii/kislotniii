@@ -1,0 +1,36 @@
+name: Check Telegram permissions without posting
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-telegram-only.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Verify the Telegram bot and its destination
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: |
+          node --input-type=module <<'NODE'
+          const token = process.env.TELEGRAM_BOT_TOKEN;
+          if (!token) throw Error('Missing TELEGRAM_BOT_TOKEN');
+          async function call(method, params = {}) {
+            const res = await fetch('https://api.telegram.org/bot' + token + '/' + method, {
+              method: 'POST', headers: {'content-type': 'application/json'},
+              body: JSON.stringify(params), redirect: 'error', signal: AbortSignal.timeout(15000)
+            }).catch(() => { throw Error('Telegram connection failed'); });
+            const data = await res.json();
+            if (!data.ok) throw Error(method + ' failed with ' + res.status);
+            return data.result;
+          }
+          const me = await call('getMe');
+          const chat = await call('getChat', {chat_id: '@kontrastyepox'});
+          if (chat.type !== 'channel' || chat.username?.toLowerCase() !== 'kontrastyepox') throw Error('Wrong destination');
+          const rights = await call('getChatMember', {chat_id: chat.id, user_id: me.id});
+          console.log('Telegram check:', me.username, chat.username, rights.status, 'canPost=' + (rights.can_post_messages === true));
+          if (!rights.can_post_messages && rights.status !== 'creator') throw Error('No publishing permission');
+          NODE
