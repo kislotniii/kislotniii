@@ -10,7 +10,6 @@ const API_VERSION = process.env.VK_API_VERSION || '5.199';
 const FEED_PATH = new URL('../feed.xml', import.meta.url);
 const STATE_PATH = new URL('../vk-state.json', import.meta.url);
 const MAX_POST_CHARS = 16384;
-const MAX_POST_PHOTOS = 10;
 const CTA = 'Подписывайтесь, чтобы не потерять [club240532552|КОНТРАСТЫ ЭПОХ]';
 
 function decodeXml(text = '') {
@@ -200,53 +199,26 @@ async function uploadWallPhoto(imageUrl) {
   return photoAttachment(Array.isArray(saved) ? saved[0] : null);
 }
 
-async function uploadMessagesPhoto(imageUrl) {
-  const upload = await vk('photos.getMessagesUploadServer', {});
-  if (!upload?.upload_url) throw new Error('VK did not return messages upload URL');
-
-  const uploaded = await uploadToServer(upload.upload_url, imageUrl);
-  const saved = await vk('photos.saveMessagesPhoto', {
-    server: uploaded.server,
-    photo: uploaded.photo,
-    hash: uploaded.hash,
-  });
-
-  return photoAttachment(Array.isArray(saved) ? saved[0] : null);
+export async function checkWallCover(postId) {
+  // A successful upload and a post ID do not prove that VK kept the attachment.
+  try {
+    const response = await vk('wall.getById', { posts: `-${GROUP_ID}_${postId}` }, PHOTO_TOKEN);
+    const posts = Array.isArray(response) ? response : response?.items;
+    const post = posts?.find(p => p.id === postId && p.owner_id === -Number(GROUP_ID));
+    if (!post) return 'unknown';
+    return post.attachments?.some(a => a.type === 'photo' && a.photo?.id) ? 'attached' : 'missing';
+  } catch {
+    return 'unknown';
+  }
 }
 
-async function imageAttachment(imageUrl, mode) {
-  // Only use the historical community route if the owner verified public visibility.
-  // This method saves the attachment. No private message is sent.
-  if (mode === 'community') return uploadMessagesPhoto(imageUrl);
-  if (!PHOTO_TOKEN) {
-    throw new Error('VK_USER_ACCESS_TOKEN is not configured; refusing to publish VK without visible wall photos.');
-  }
-  const attachment = await uploadWallPhoto(imageUrl);
-  console.log('VK image attached via wall photo upload using user token.');
-  return attachment;
-}
-
-async function uploadArticlePhotos(urls, mode) {
-  const uniqueUrls = [...new Set(urls.filter(Boolean))];
-  if (!uniqueUrls.length) throw new Error('No images found in the article; refusing to publish VK post without photo.');
-  if (uniqueUrls.length > MAX_POST_PHOTOS) {
-    console.warn(`VK allows ${MAX_POST_PHOTOS} photos per post; attaching the first ${MAX_POST_PHOTOS} of ${uniqueUrls.length} article images.`);
-  }
-  const attachments = [];
-  for (const url of uniqueUrls.slice(0, MAX_POST_PHOTOS)) {
-    // Back-to-back community uploads can return an empty photo with HTTP 200.
-    if (mode === 'community' && attachments.length) {
-      await new Promise(resolve => setTimeout(resolve, 5000));
-    }
-    attachments.push(await imageAttachment(url, mode));
-  }
-  return attachments;
-}
-
-export async function publishArticle(article, mode = 'wall') {
-  // Validate the complete text before uploading photos or creating a wall post.
+export async function publishArticle(article) {
   const message = buildMessage(article);
-  const attachments = await uploadArticlePhotos(article.images, mode);
+  const cover = article.images?.find(Boolean);
+  if (!cover) throw new Error('No cover in the article; VK post was not sent.');
+  if (!PHOTO_TOKEN) throw new Error('VK_USER_ACCESS_TOKEN is missing. A user token is required to upload a public wall photo.');
+  // Message photos can be silently dropped by wall.post. Use only a saved wall photo.
+  const attachment = await uploadWallPhoto(cover);
   // Preserve the first-post GUID used by the old publisher for retry protection.
   const guid = crypto.createHash('sha256')
     .update(`dzen-vk-full:${article.link}:0`).digest('hex').slice(0, 32);
@@ -254,8 +226,7 @@ export async function publishArticle(article, mode = 'wall') {
     owner_id: `-${GROUP_ID}`,
     from_group: 1,
     message,
-    attachments: attachments.join(','),
-    primary_attachments_mode: 'carousel',
+    attachments: attachment,
     guid,
   });
   if (!result?.post_id) throw new Error('VK did not return a published post ID; article state was not advanced.');
@@ -286,9 +257,14 @@ async function main() {
     return;
   }
 
-  const postIds = await publishArticle(article, state.photoMode);
+  const postIds = await publishArticle(article);
+  // Save the ID before reading the post. A read failure must never cause a second post.
   await saveState(state, article.link, postIds);
-  console.log(`Published one standalone VK post with article photos and subscription CTA: ${article.title}`);
+  const url = `https://vk.ru/wall-${GROUP_ID}_${postIds[0]}`;
+  const status = await checkWallCover(postIds[0]);
+  if (status === 'attached') console.log(`VK returned a photo attachment for ${url}`);
+  else if (status === 'missing') console.warn(`::warning::VK returned a post without a photo. Check ${url}`);
+  else console.warn(`::warning::Could not confirm VK photo attachment. Check ${url}`);
 }
 
 export { parseFeed };
