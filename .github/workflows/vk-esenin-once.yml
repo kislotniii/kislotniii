@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.run_attempt == '1' && github.event.before == 'ca8e84527d8de4bdfb323821bd7c61f2188c3ec0'
+    if: github.run_attempt == '1' && github.event.before == 'bd5c116af4c06fa11c1c927341cae2efe391ad39'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -35,6 +35,22 @@ jobs:
           52e5be2191248b689e67323a34119e4776c2c3522fb5beebb671d5e05e2bbc27  assets/395e9a343a12c7e7867981f4.png
           28f80eea92587bacdbe0c1926feb6476450fd89df3e18492b5904b1c1eab285b  assets/d3b1694de7928a8b4f45d438.png
           CHECK
+          # The upload endpoint may return a numeric zero server ID.
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const path = 'scripts/publish-vk.mjs';
+          const code = fs.readFileSync(path, 'utf8').replace(
+            'if (!response.ok || !uploaded.server || !uploaded.photo || !uploaded.hash) {',
+            `console.log('VK upload status', JSON.stringify({
+              status:response.status, type:response.headers.get('content-type')?.split(';')[0],
+              serverPresent:uploaded.server!=null, zeroServer:uploaded.server===0,
+              hasHash:Boolean(uploaded.hash), photoLength:uploaded.photo?.length || 0,
+              errorCode:Number(uploaded.error_code || uploaded.error?.error_code || uploaded.error) || null
+            }));
+            if (!response.ok || uploaded.server == null || !uploaded.photo || uploaded.photo === '[]' || !uploaded.hash) {`
+          );
+          fs.writeFileSync(path, code);
+          NODE
       - name: Confirm the preview and publish one wall post
         env:
           VK_ACCESS_TOKEN: ${{ secrets.VK_ACCESS_TOKEN }}
