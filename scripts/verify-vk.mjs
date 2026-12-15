@@ -1,67 +1,40 @@
 import fs from 'node:fs/promises';
 
-const TOKEN = process.env.VK_ACCESS_TOKEN || '';
-const USER_TOKEN = process.env.VK_USER_ACCESS_TOKEN || '';
-const GROUP_ID = String(process.env.VK_GROUP_ID || '240532552').replace(/^-/,'');
-const API_VERSION = process.env.VK_API_VERSION || '5.199';
-const OUT = new URL('../vk-check.json', import.meta.url);
+const group = process.env.VK_ACCESS_TOKEN;
+const user = process.env.VK_USER_ACCESS_TOKEN;
+const group_id = '240532552';
+const errors = [];
 
-async function vk(method, params = {}, accessToken = TOKEN) {
-  const body = new URLSearchParams({
-    ...Object.fromEntries(Object.entries(params).map(([k,v]) => [k, String(v)])),
-    access_token: accessToken,
-    v: API_VERSION,
-  });
-  const response = await fetch(`https://api.vk.com/method/${method}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body,
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok || data.error) {
-    const error = new Error(`${method}: ${response.status} ${JSON.stringify(data.error || data)}`);
-    error.vk = data.error || null;
-    throw error;
-  }
-  return data.response;
-}
-
-const result = {
-  checkedAt: new Date().toISOString(),
-  groupId: GROUP_ID,
-  tokenConfigured: Boolean(TOKEN),
-  userTokenConfigured: Boolean(USER_TOKEN),
-  apiReachable: false,
-  groupReadable: false,
-  wallPhotoUploadAvailable: false,
-  photoUploadAvailable: false,
-  errors: [],
-};
-
-if (!TOKEN) {
-  result.errors.push('VK_ACCESS_TOKEN is missing');
-} else {
+// These calls only request metadata. No files, posts or messages are sent.
+async function check(method, token, label, validate) {
+  if (!token) return false;
   try {
-    await vk('groups.getById', { group_id: GROUP_ID });
-    result.apiReachable = true;
-    result.groupReadable = true;
-  } catch (error) {
-    result.errors.push(`groups.getById: ${error?.vk?.error_msg || error?.message || String(error)}`);
+    const response = await fetch('https://api.vk.com/method/' + method, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+      body: new URLSearchParams({ group_id, access_token: token, v: '5.199' }),
+    });
+    const data = await response.json();
+    if (response.ok && validate(data.response)) return true;
+    // Never log the full response, request parameters or temporary upload URLs.
+    errors.push(label + ': HTTP ' + response.status + ', VK ' + (Number(data.error?.error_code) || 'invalid response'));
+  } catch {
+    errors.push(label + ': network or response error');
   }
-
-  if (!USER_TOKEN) {
-    result.errors.push('VK_USER_ACCESS_TOKEN is missing');
-  } else {
-    try {
-      const upload = await vk('photos.getWallUploadServer', { group_id: GROUP_ID }, USER_TOKEN);
-      result.wallPhotoUploadAvailable = Boolean(upload?.upload_url);
-    } catch (error) {
-      result.errors.push(`user wall photo upload: ${error?.vk?.error_msg || error?.message || String(error)}`);
-    }
-  }
-
-  result.photoUploadAvailable = result.wallPhotoUploadAvailable;
+  return false;
 }
 
-await fs.writeFile(OUT, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
-console.log(`VK verification saved: groupToken=${result.tokenConfigured}, userToken=${result.userTokenConfigured}, photoUpload=${result.photoUploadAvailable}`);
+const server = result => Boolean(result?.upload_url);
+if (!group) errors.push('VK_ACCESS_TOKEN is missing');
+const groupReadable = await check('groups.getById', group, 'group', data =>
+  (data?.groups || data || []).some(item => String(item.id) === group_id));
+const groupWallPhoto = await check('photos.getWallUploadServer', group, 'group photo', server);
+const groupWallDocument = await check('docs.getWallUploadServer', group, 'group document', server);
+if (!user) errors.push('VK_USER_ACCESS_TOKEN is missing');
+const userWallPhoto = await check('photos.getWallUploadServer', user, 'user photo', server);
+const result = {
+  checkedAt: new Date().toISOString(), groupId: group_id, tokenConfigured: Boolean(group),
+  userTokenConfigured: Boolean(user), groupReadable, groupWallPhoto, groupWallDocument,
+  userWallPhoto, wallPhotoUploadAvailable: groupWallPhoto || userWallPhoto, errors,
+};
+await fs.writeFile(new URL('../vk-check.json', import.meta.url), JSON.stringify(result, null, 2) + '\n');
+console.log(JSON.stringify(result));
