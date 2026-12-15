@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 // Fake credentials are used only with the mocked transport below.
 process.env.VK_ACCESS_TOKEN = 'test-group-token';
 process.env.VK_USER_ACCESS_TOKEN = 'test-photo-token';
-const { buildMessage, parseFeed, publishArticle } = await import('../scripts/publish-vk.mjs');
+const { buildMessage, parseFeed, publishArticle, nextState } = await import('../scripts/publish-vk.mjs');
 const article = {
   title: 'История',
   link: 'https://dzen.ru/a/example',
@@ -109,6 +109,13 @@ test('a previously published article is skipped and its state is preserved', asy
     const output = execFileSync(process.execPath, ['--import', path.join(dir, 'block-network.mjs'), path.join(dir, 'scripts/publish-vk.mjs')], { encoding: 'utf8', env: process.env });
     assert.match(output, /already published/);
     assert.equal(await fs.readFile(path.join(dir, 'vk-state.json'), 'utf8'), state);
+
+    const updated = nextState({ lastPublishedUrl: 'older', skipUrls: [article.link] }, 'newer', [132]);
+    assert.deepEqual(updated.skipUrls, [article.link, 'older']);
+    await fs.writeFile(path.join(dir, 'vk-state.json'), JSON.stringify(updated));
+    const skipped = execFileSync(process.execPath, ['--import', path.join(dir, 'block-network.mjs'), path.join(dir, 'scripts/publish-vk.mjs')], { encoding: 'utf8', env: { ...process.env, VK_USER_ACCESS_TOKEN: '' } });
+    assert.match(skipped, /manually published/);
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, 'vk-state.json'), 'utf8')), updated);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
