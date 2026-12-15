@@ -267,7 +267,7 @@ async function main() {
   else console.warn(`::warning::Could not confirm VK photo attachment. Check ${url}`);
 }
 
-export { parseFeed };
+export { parseFeed, cleanArticleBody };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error) => {
