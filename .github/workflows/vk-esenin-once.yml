@@ -1,0 +1,83 @@
+name: Publish approved Esenin post once
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/vk-esenin-once.yml']
+permissions:
+  contents: write
+concurrency:
+  group: dzen-rss-updater
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.run_attempt == '1' && github.event.before == 'ca8e84527d8de4bdfb323821bd7c61f2188c3ec0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            scripts/publish-vk.mjs
+            feed.xml
+            vk-state.json
+            assets/395e9a343a12c7e7867981f4.png
+            assets/d3b1694de7928a8b4f45d438.png
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check approved publisher and state
+        run: |
+          sha256sum --check <<'CHECK'
+          c0e1eca31bd1030b8e47774717917426a852357ab03f90fc55b27f4ff48cdfe0  scripts/publish-vk.mjs
+          11a71d73305194cf4ca1f51579b9c8dcc5eb0c02a9938dc544268e808c6837ab  vk-state.json
+          52e5be2191248b689e67323a34119e4776c2c3522fb5beebb671d5e05e2bbc27  assets/395e9a343a12c7e7867981f4.png
+          28f80eea92587bacdbe0c1926feb6476450fd89df3e18492b5904b1c1eab285b  assets/d3b1694de7928a8b4f45d438.png
+          CHECK
+      - name: Confirm the preview and publish one wall post
+        env:
+          VK_ACCESS_TOKEN: ${{ secrets.VK_ACCESS_TOKEN }}
+          VK_GROUP_ID: '240532552'
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          import {createHash} from 'node:crypto';
+          import {parseFeed, buildMessage, publishArticle, nextState} from './scripts/publish-vk.mjs';
+          assert.ok(process.env.VK_ACCESS_TOKEN);
+          const state = JSON.parse(fs.readFileSync('vk-state.json','utf8'));
+          const article = parseFeed(fs.readFileSync('feed.xml','utf8'));
+          assert.equal(article.link, 'https://dzen.ru/a/ax7_rypwxEarWvVJ');
+          assert.notEqual(state.lastPublishedUrl, article.link);
+          assert.ok(state.skipUrls.includes(article.link));
+          const prefix = 'https://raw.githubusercontent.com/kislotniii/kislotniii/main/assets/';
+          assert.deepEqual(article.images, [prefix+'395e9a343a12c7e7867981f4.png',prefix+'d3b1694de7928a8b4f45d438.png']);
+          const message = buildMessage(article);
+          assert.equal(createHash('sha256').update(message).digest('hex'),'1a94f0e46920aa9f11acd7bcb04f89d12ae16514cffb664818a23135346f116d');
+          console.log('Preview verified:', message.length, 'characters and', article.images.length, 'images');
+          const ids = await publishArticle(article, 'community');
+          assert.ok(ids.length === 1 && Number.isSafeInteger(ids[0]) && ids[0] > 0);
+          console.log('VK accepted post https://vk.ru/wall-240532552_' + ids[0]);
+          const result = nextState(state, article.link, ids);
+          result.skipUrls = result.skipUrls.filter(url => url !== article.link);
+          fs.writeFileSync('vk-state.json', JSON.stringify(result,null,2)+'\n');
+          NODE
+      - name: Record VK response for duplicate protection
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add vk-state.json
+          git commit -m "Record VK ID of the approved Esenin post"
+          git push origin HEAD:main
+      - name: Check what is visible on the public VK page
+        continue-on-error: true
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const id = JSON.parse(fs.readFileSync('vk-state.json','utf8')).lastPostIds[0];
+          const res = await fetch('https://vk.ru/wall-240532552_'+id, {signal:AbortSignal.timeout(12000)});
+          const raw = await res.arrayBuffer();
+          const text = new TextDecoder().decode(raw)+' '+new TextDecoder('windows-1251').decode(raw);
+          console.log('Public VK check', JSON.stringify({http:res.status, title:text.includes('первой любви Сергея Есенина'), end:text.includes('без быта и ссор'), photoReferences:new Set(text.match(/photo-?\d+_\d+/g)).size}));
+          NODE
