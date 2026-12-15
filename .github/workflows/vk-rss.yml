@@ -1,0 +1,45 @@
+name: VK article RSS
+on:
+  workflow_run:
+    workflows: ['Dzen to Telegram']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/vk-rss.yml']
+
+permissions:
+  contents: write
+concurrency:
+  group: vk-article-rss
+  cancel-in-progress: false
+
+jobs:
+  feed:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify and build the separate native VK article feed
+        run: |
+          node --test tests/vk-rss.test.mjs
+          node scripts/vk-rss.mjs
+          python3 -c "import xml.etree.ElementTree as ET; ET.parse('vk.xml')"
+      - name: Save only the RSS file
+        run: |
+          git add vk.xml
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Refresh VK article RSS"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
