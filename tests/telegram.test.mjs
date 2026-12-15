@@ -85,7 +85,27 @@ test('an explicit Telegram rejection allows a retry with no publication recorded
   assert.deepEqual(history.at(-1),{});
 });
 
-test('excludes recommended stories, duplicate captions and repeated title', () => {
+test('excludes recommended stories, all photo captions and repeated title', () => {
   const parsed=parseFeed('<rss><item><title>Тест</title><content:encoded><![CDATA[<p>Тест</p><p>Статья</p><img src="cover"><figcaption>Архив</figcaption><div>Архив</div><a href="https://dzen.ru/a/other">Читать далее</a>]]></content:encoded></item></rss>');
-  assert.deepEqual(buildRichMessage(parsed).blocks.slice(1,-1).map(b=>b.text),['Тест','Статья','Архив']);
+  assert.deepEqual(buildRichMessage(parsed).blocks.slice(1,-1).map(b=>b.text),['Тест','Статья']);
+});
+
+test('removes the photo captions and adjacent copies, preserving names in the article and verse', () => {
+  const html = `<p>Анна Алексеевна Сардановская родилась в 1896 году.</p>
+    <div><div><figure><img src="cover" alt="Анна Алексеевна Сардановская">
+    <figcaption class="photo"><span>Анна Алексеевна Сардановская</span></figcaption>
+    </figure></div><div>Анна&nbsp;Алексеевна Сардановская </div></div>
+    <p>О том, что происходило между ними.</p>
+    <div><div><div><figure><figcaption>Анна Сардановская </figcaption></figure></div></div>
+    <div><span>Анна Сардановская</span></div></div>
+    <p>Зато через четыре года появился текст.</p>
+    <figure><figcaption>Архив<br>музея</figcaption></figure>
+    <p>Но, значит,</p><p>Любили и нас».</p><p>Анна Сардановская</p>`;
+  const parsed = parseFeed(`<rss><item><title>Есенин</title><content:encoded><![CDATA[${html}]]></content:encoded></item></rss>`);
+  const blocks = buildRichMessage(parsed).blocks;
+  assert.equal(blocks[0].type, 'photo');
+  assert.deepEqual(blocks.slice(2,-1).map(b=>b.text), [
+    'Анна Алексеевна Сардановская родилась в 1896 году.', 'О том, что происходило между ними.',
+    'Зато через четыре года появился текст.', 'Но, значит,', 'Любили и нас».', 'Анна Сардановская'
+  ]);
 });
