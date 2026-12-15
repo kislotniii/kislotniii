@@ -98,14 +98,19 @@ export function buildMessage(article) {
 }
 
 async function loadState() {
-  try { return JSON.parse(await fs.readFile(STATE_PATH, 'utf8')); }
-  catch { return { lastPublishedUrl: '' }; }
+  // Missing or malformed state must not cause an old RSS item to be reposted.
+  return JSON.parse(await fs.readFile(STATE_PATH, 'utf8'));
 }
 
-async function saveState(url, postIds = []) {
+export function nextState(state, url, postIds) {
+  const skipUrls = [...new Set([...(state.skipUrls || []), state.lastPublishedUrl].filter(Boolean))];
+  return { lastPublishedUrl: url, lastPostIds: postIds, skipUrls };
+}
+
+async function saveState(state, url, postIds) {
   await fs.writeFile(
     STATE_PATH,
-    `${JSON.stringify({ lastPublishedUrl: url, lastPostIds: postIds }, null, 2)}\n`,
+    `${JSON.stringify(nextState(state, url, postIds), null, 2)}\n`,
     'utf8'
   );
 }
@@ -125,7 +130,7 @@ async function vk(method, params = {}, accessToken = TOKEN) {
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok || data.error) {
-    const error = new Error(`${method} failed: ${response.status} ${JSON.stringify(data.error || data)}`);
+    const error = new Error(`${method} failed: HTTP ${response.status}, VK error ${Number(data.error?.error_code)}`);
     error.vkError = data.error || null;
     throw error;
   }
@@ -162,14 +167,14 @@ async function uploadToServer(uploadUrl, imageUrl) {
   const uploaded = await response.json().catch(() => ({}));
 
   if (!response.ok || !uploaded.server || !uploaded.photo || !uploaded.hash) {
-    throw new Error(`VK image upload failed: ${response.status} ${JSON.stringify(uploaded)}`);
+    throw new Error(`VK image upload failed: HTTP ${response.status}`);
   }
   return uploaded;
 }
 
 function photoAttachment(photo) {
   if (!photo?.owner_id || !photo?.id) {
-    throw new Error(`VK did not return a saved photo: ${JSON.stringify(photo)}`);
+    throw new Error('VK did not return a saved photo ID');
   }
   return `photo${photo.owner_id}_${photo.id}${photo.access_key ? `_${photo.access_key}` : ''}`;
 }
@@ -235,9 +240,6 @@ async function main() {
     console.log('VK_ACCESS_TOKEN is not configured; VK direct publishing skipped.');
     return;
   }
-  if (!PHOTO_TOKEN) {
-    throw new Error('VK_USER_ACCESS_TOKEN is not configured; refusing to publish VK without visible photos.');
-  }
 
   const xml = await fs.readFile(FEED_PATH, 'utf8');
   const article = parseFeed(xml);
@@ -252,8 +254,13 @@ async function main() {
     return;
   }
 
+  if (state.skipUrls?.includes(article.link)) {
+    console.log('Skipping an earlier or manually published article.');
+    return;
+  }
+
   const postIds = await publishArticle(article);
-  await saveState(article.link, postIds);
+  await saveState(state, article.link, postIds);
   console.log(`Published one standalone VK post with article photos and subscription CTA: ${article.title}`);
 }
 
