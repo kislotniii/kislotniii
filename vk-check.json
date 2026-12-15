@@ -1,13 +1,16 @@
 {
-  "checkedAt": "2026-12-15T11:27:06.437Z",
+  "checkedAt": "2026-12-15T14:33:15.369Z",
   "groupId": "240532552",
   "tokenConfigured": true,
-  "userTokenConfigured": true,
-  "apiReachable": true,
+  "userTokenConfigured": false,
   "groupReadable": true,
+  "groupWallPhoto": false,
+  "groupWallDocument": false,
+  "userWallPhoto": false,
   "wallPhotoUploadAvailable": false,
-  "photoUploadAvailable": false,
   "errors": [
-    "user wall photo upload: Group authorization failed: method is unavailable with group auth."
+    "group photo: HTTP 200, VK 27",
+    "group document: HTTP 200, VK 15",
+    "VK_USER_ACCESS_TOKEN is missing"
   ]
 }
