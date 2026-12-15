@@ -10,7 +10,6 @@ const API_VERSION = process.env.VK_API_VERSION || '5.199';
 const FEED_PATH = new URL('../feed.xml', import.meta.url);
 const STATE_PATH = new URL('../vk-state.json', import.meta.url);
 const MAX_POST_CHARS = 16384;
-const MAX_POST_PHOTOS = 10;
 const CTA = 'Подписывайтесь, чтобы не потерять [club240532552|КОНТРАСТЫ ЭПОХ]';
 
 function decodeXml(text = '') {
@@ -49,8 +48,14 @@ function extractTag(itemXml, tag) {
   return plain ? decodeXml(plain[1].trim()) : '';
 }
 
-function parseFeed(xml) {
-  const item = xml.match(/<item>([\s\S]*?)<\/item>/i)?.[1] || '';
+function parseFeed(xml, lastPublishedUrl) {
+  const items = Array.from(xml.matchAll(/<item>([\s\S]*?)<\/item>/gi), (match) => match[1]);
+  let item = items[0];
+  if (lastPublishedUrl !== undefined) {
+    const queue = items.filter((candidate) => candidate.includes('<dzen:queued>true</dzen:queued>')).reverse();
+    const last = queue.findIndex((candidate) => extractTag(candidate, 'link') === lastPublishedUrl);
+    item = queue[last + 1];
+  }
   if (!item) return null;
 
   const title = extractTag(item, 'title');
@@ -99,7 +104,7 @@ export function buildMessage(article) {
 
 async function loadState() {
   try { return JSON.parse(await fs.readFile(STATE_PATH, 'utf8')); }
-  catch { return { lastPublishedUrl: '' }; }
+  catch (error) { throw new Error('VK state could not be read.', { cause: error }); }
 }
 
 async function saveState(url, postIds = []) {
@@ -125,7 +130,7 @@ async function vk(method, params = {}, accessToken = TOKEN) {
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok || data.error) {
-    const error = new Error(`${method} failed: ${response.status} ${JSON.stringify(data.error || data)}`);
+    const error = new Error(`${method} failed: ${response.status} ${data.error?.error_code ?? 'unknown'}`);
     error.vkError = data.error || null;
     throw error;
   }
@@ -162,7 +167,7 @@ async function uploadToServer(uploadUrl, imageUrl) {
   const uploaded = await response.json().catch(() => ({}));
 
   if (!response.ok || !uploaded.server || !uploaded.photo || !uploaded.hash) {
-    throw new Error(`VK image upload failed: ${response.status} ${JSON.stringify(uploaded)}`);
+    throw new Error(`VK image upload failed: ${response.status} ${'invalid upload response'}`);
   }
   return uploaded;
 }
@@ -198,23 +203,12 @@ async function imageAttachment(imageUrl) {
   return attachment;
 }
 
-async function uploadArticlePhotos(urls) {
-  const uniqueUrls = [...new Set(urls.filter(Boolean))];
-  if (!uniqueUrls.length) throw new Error('No images found in the article; refusing to publish VK post without photo.');
-  if (uniqueUrls.length > MAX_POST_PHOTOS) {
-    console.warn(`VK allows ${MAX_POST_PHOTOS} photos per post; attaching the first ${MAX_POST_PHOTOS} of ${uniqueUrls.length} article images.`);
-  }
-  const attachments = [];
-  for (const url of uniqueUrls.slice(0, MAX_POST_PHOTOS)) {
-    attachments.push(await imageAttachment(url));
-  }
-  return attachments;
-}
-
 export async function publishArticle(article) {
   // Validate the complete text before uploading photos or creating a wall post.
   const message = buildMessage(article);
-  const attachments = await uploadArticlePhotos(article.images);
+  const cover = article.images[0];
+  if (!cover) throw new Error('VK article has no cover photo.');
+  const attachment = await imageAttachment(cover);
   // Preserve the first-post GUID used by the old publisher for retry protection.
   const guid = crypto.createHash('sha256')
     .update(`dzen-vk-full:${article.link}:0`).digest('hex').slice(0, 32);
@@ -222,11 +216,17 @@ export async function publishArticle(article) {
     owner_id: `-${GROUP_ID}`,
     from_group: 1,
     message,
-    attachments: attachments.join(','),
-    primary_attachments_mode: 'carousel',
+    attachments: attachment,
     guid,
   });
   if (!result?.post_id) throw new Error('VK did not return a published post ID; article state was not advanced.');
+  const posts = await vk('wall.getById', { posts: `-${GROUP_ID}_${result.post_id}` });
+  const post = (Array.isArray(posts) ? posts : posts?.items)?.[0];
+  const photos = post?.attachments?.filter((item) => item.type === 'photo') ?? [];
+  const attached = photos[0]?.photo;
+  if (photos.length !== 1 || !attached || !attachment.startsWith(`photo${attached.owner_id}_${attached.id}_`) && attachment !== `photo${attached.owner_id}_${attached.id}`) {
+    throw new Error(`VK wall post ${result.post_id} did not confirm the cover photo.`);
+  }
   return [result.post_id];
 }
 
@@ -240,17 +240,13 @@ async function main() {
   }
 
   const xml = await fs.readFile(FEED_PATH, 'utf8');
-  const article = parseFeed(xml);
+  const state = await loadState();
+  const article = parseFeed(xml, state.lastPublishedUrl ?? '');
   if (!article?.link) {
     console.log('No RSS item available for VK direct publishing.');
     return;
   }
 
-  const state = await loadState();
-  if (state.lastPublishedUrl === article.link) {
-    console.log(`VK already published: ${article.link}`);
-    return;
-  }
 
   const postIds = await publishArticle(article);
   await saveState(article.link, postIds);
