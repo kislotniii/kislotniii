@@ -10,8 +10,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
+      - name: Fetch and verify the certificate required by MAX
+        run: |
+          curl --proto '=https' -fsS --max-time 20 --retry 2 https://gu-st.ru/content/Other/doc/russian_trusted_root_ca.cer -o "$RUNNER_TEMP/max-ca.pem"
+          openssl x509 -in "$RUNNER_TEMP/max-ca.pem" -outform DER > "$RUNNER_TEMP/max-ca.der"
+          echo "d26d2d0231b7c39f92cc738512ba54103519e4405d68b5bd703e9788ca8ecf31  $RUNNER_TEMP/max-ca.der" | sha256sum -c -
+          openssl x509 -in "$RUNNER_TEMP/max-ca.der" -inform DER -out "$RUNNER_TEMP/max-ca.pem"
       - name: Check HTTPS connectivity and bot authentication
         env:
+          NODE_EXTRA_CA_CERTS: ${{ runner.temp }}/max-ca.pem
           MAX_BOT_TOKEN: ${{ secrets.MAX_BOT_TOKEN }}
         run: |
           node --input-type=module <<'NODE'
