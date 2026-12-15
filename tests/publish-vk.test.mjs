@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 // Fake credentials are used only with the mocked transport below.
 process.env.VK_ACCESS_TOKEN = 'test-group-token';
 process.env.VK_USER_ACCESS_TOKEN = 'test-photo-token';
-const { buildMessage, parseFeed, publishArticle, nextState } = await import('../scripts/publish-vk.mjs');
+const { buildMessage, parseFeed, publishArticle, nextState, checkWallCover } = await import('../scripts/publish-vk.mjs');
 const article = {
   title: 'История',
   link: 'https://dzen.ru/a/example',
@@ -25,8 +25,6 @@ function mockVK(t, { failImage = false, postId = 123 } = {}) {
     const params = options.body instanceof URLSearchParams ? Object.fromEntries(options.body) : {};
     calls.push({ url, params });
     const json = (data) => Response.json(data);
-    if (url.endsWith('/photos.getMessagesUploadServer')) return json({ response: { upload_url: 'https://upload.test/' } });
-    if (url.endsWith('/photos.saveMessagesPhoto')) return json({ response: [{ owner_id: -240532552, id: ++saved, access_key: 'example' }] });
     if (url.endsWith('/photos.getWallUploadServer')) return json({ response: { upload_url: 'https://upload.test/' } });
     if (url.startsWith('https://images.test/')) {
       return new Response('image', { status: failImage ? 503 : 200, headers: { 'content-type': 'image/jpeg' } });
@@ -66,26 +64,29 @@ test('accepts the text boundary and rejects an oversized article before network 
   assert.equal(calls.length, 0);
 });
 
-test('sends all unique photos with exactly one wall.post and preserves the retry GUID', async (t) => {
+test('sends one wall cover with exactly one wall.post and preserves the retry GUID', async (t) => {
   const calls = mockVK(t);
   const ids = await publishArticle({ ...article, images: [...article.images, article.images[0]] });
   const posts = calls.filter(c => c.url.endsWith('/wall.post'));
   assert.deepEqual(ids, [123]);
   assert.equal(posts.length, 1);
   assert.equal(posts[0].params.message, buildMessage(article));
-  assert.equal(posts[0].params.attachments, 'photo-240532552_1,photo-240532552_2');
-  assert.equal(posts[0].params.primary_attachments_mode, 'carousel');
+  assert.equal(posts[0].params.attachments, 'photo-240532552_1');
+  assert.equal(posts[0].params.primary_attachments_mode, undefined);
+  assert.equal(posts[0].params.access_token, 'test-group-token');
+  assert.ok(calls.filter(c => c.url.includes('method/photos.')).every(c => c.params.access_token === 'test-photo-token'));
+  assert.deepEqual(calls.filter(c => c.url.startsWith('https://images.test/')).map(c => c.url), [article.images[0]]);
   assert.equal(posts[0].params.from_group, '1');
   assert.equal(posts[0].params.owner_id, '-240532552');
   assert.equal(posts[0].params.guid, crypto.createHash('sha256').update(`dzen-vk-full:${article.link}:0`).digest('hex').slice(0, 32));
 });
 
-test('caps the gallery at ten photos without creating continuation posts', async (t) => {
+test('uses only the cover of a long article without creating continuation posts', async (t) => {
   const calls = mockVK(t);
   await publishArticle({ ...article, images: Array.from({ length: 12 }, (_, i) => `https://images.test/${i}.jpg`) });
   const posts = calls.filter(c => c.url.endsWith('/wall.post'));
   assert.equal(posts.length, 1);
-  assert.equal(posts[0].params.attachments.split(',').length, 10);
+  assert.equal(posts[0].params.attachments.split(',').length, 1);
 });
 
 test('does not publish an incomplete post if photo loading fails', async (t) => {
@@ -123,24 +124,41 @@ test('a previously published article is skipped and its state is preserved', asy
   }
 });
 
-test('community mode saves attachments and sends one post, never messages', async (t) => {
+test('does not send a text-only post when the article has no cover', async t => {
   const calls = mockVK(t);
-  const state = nextState({ photoMode: 'community' }, 'older', [101]);
-  await publishArticle(article, state.photoMode);
-  const api = calls.filter(c => c.url.startsWith('https://api.vk.com/'));
-  assert.deepEqual(api.map(c => c.url.split('/').pop()), [
-    'photos.getMessagesUploadServer', 'photos.saveMessagesPhoto',
-    'photos.getMessagesUploadServer', 'photos.saveMessagesPhoto', 'wall.post'
-  ]);
-  assert.ok(api.every(c => c.params.access_token === 'test-group-token'));
-  assert.equal(api.at(-1).params.attachments, 'photo-240532552_1_example,photo-240532552_2_example');
-  assert.equal(api.at(-1).params.message, buildMessage(article));
+  await assert.rejects(publishArticle({ ...article, images: [] }), /No cover/);
+  assert.equal(calls.length, 0);
 });
 
-test('failed community photo upload stops before posting', async t => {
-  const calls = mockVK(t, { failImage: true });
-  await assert.rejects(publishArticle(article, 'community'), /Image download failed/);
-  assert.ok(!calls.some(c => c.url.endsWith('/wall.post')));
+test('missing user access cannot fall back to the community message upload', async t => {
+  const calls = mockVK(t);
+  const original = process.env.VK_USER_ACCESS_TOKEN;
+  try {
+    delete process.env.VK_USER_ACCESS_TOKEN;
+    const module = await import('../scripts/publish-vk.mjs?no-photo-token');
+    await assert.rejects(module.publishArticle(article), /VK_USER_ACCESS_TOKEN/);
+    assert.equal(calls.length, 0);
+  } finally {
+    process.env.VK_USER_ACCESS_TOKEN = original;
+  }
+});
+
+test('checks actual attachments with a read-only request, distinguishing missing photos and denied reads', async t => {
+  const post = { id: 132, owner_id: -240532552 };
+  const responses = [
+    { response: { items: [{ ...post, attachments: [{ type: 'photo', photo: { id: 13 } }] }] } },
+    { response: [post] },
+    { error: { error_code: 27 } }
+  ];
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push([url.split('/').pop(), options.body.get('posts'), options.body.get('access_token')]);
+    return Response.json(responses.shift());
+  });
+  for (const status of ['attached', 'missing', 'unknown']) {
+    assert.equal(await checkWallCover(132), status);
+  }
+  assert.deepEqual(requests, Array(3).fill(['wall.getById', '-240532552_132', 'test-photo-token']));
 });
 
 test('omits Dzen recommendation images and keeps only one copy of a duplicated photo caption', () => {
