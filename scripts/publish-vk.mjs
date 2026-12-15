@@ -172,7 +172,7 @@ async function uploadToServer(uploadUrl, imageUrl) {
   const response = await fetch(uploadUrl, { method: 'POST', body: form });
   const uploaded = await response.json().catch(() => ({}));
 
-  if (!response.ok || !uploaded.server || !uploaded.photo || !uploaded.hash) {
+  if (!response.ok || uploaded.server == null || !uploaded.photo || uploaded.photo === '[]' || !uploaded.hash) {
     throw new Error(`VK image upload failed: HTTP ${response.status}`);
   }
   return uploaded;
@@ -234,6 +234,10 @@ async function uploadArticlePhotos(urls, mode) {
   }
   const attachments = [];
   for (const url of uniqueUrls.slice(0, MAX_POST_PHOTOS)) {
+    // Back-to-back community uploads can return an empty photo with HTTP 200.
+    if (mode === 'community' && attachments.length) {
+      await new Promise(resolve => setTimeout(resolve, 5000));
+    }
     attachments.push(await imageAttachment(url, mode));
   }
   return attachments;
