@@ -104,7 +104,7 @@ async function loadState() {
 
 export function nextState(state, url, postIds) {
   const skipUrls = [...new Set([...(state.skipUrls || []), state.lastPublishedUrl].filter(Boolean))];
-  return { lastPublishedUrl: url, lastPostIds: postIds, skipUrls };
+  return { ...state, lastPublishedUrl: url, lastPostIds: postIds, skipUrls };
 }
 
 async function saveState(state, url, postIds) {
@@ -194,7 +194,24 @@ async function uploadWallPhoto(imageUrl) {
   return photoAttachment(Array.isArray(saved) ? saved[0] : null);
 }
 
-async function imageAttachment(imageUrl) {
+async function uploadMessagesPhoto(imageUrl) {
+  const upload = await vk('photos.getMessagesUploadServer', {});
+  if (!upload?.upload_url) throw new Error('VK did not return messages upload URL');
+
+  const uploaded = await uploadToServer(upload.upload_url, imageUrl);
+  const saved = await vk('photos.saveMessagesPhoto', {
+    server: uploaded.server,
+    photo: uploaded.photo,
+    hash: uploaded.hash,
+  });
+
+  return photoAttachment(Array.isArray(saved) ? saved[0] : null);
+}
+
+async function imageAttachment(imageUrl, mode) {
+  // Only use the historical community route if the owner verified public visibility.
+  // This method saves the attachment. No private message is sent.
+  if (mode === 'community') return uploadMessagesPhoto(imageUrl);
   if (!PHOTO_TOKEN) {
     throw new Error('VK_USER_ACCESS_TOKEN is not configured; refusing to publish VK without visible wall photos.');
   }
@@ -203,7 +220,7 @@ async function imageAttachment(imageUrl) {
   return attachment;
 }
 
-async function uploadArticlePhotos(urls) {
+async function uploadArticlePhotos(urls, mode) {
   const uniqueUrls = [...new Set(urls.filter(Boolean))];
   if (!uniqueUrls.length) throw new Error('No images found in the article; refusing to publish VK post without photo.');
   if (uniqueUrls.length > MAX_POST_PHOTOS) {
@@ -211,15 +228,15 @@ async function uploadArticlePhotos(urls) {
   }
   const attachments = [];
   for (const url of uniqueUrls.slice(0, MAX_POST_PHOTOS)) {
-    attachments.push(await imageAttachment(url));
+    attachments.push(await imageAttachment(url, mode));
   }
   return attachments;
 }
 
-export async function publishArticle(article) {
+export async function publishArticle(article, mode = 'wall') {
   // Validate the complete text before uploading photos or creating a wall post.
   const message = buildMessage(article);
-  const attachments = await uploadArticlePhotos(article.images);
+  const attachments = await uploadArticlePhotos(article.images, mode);
   // Preserve the first-post GUID used by the old publisher for retry protection.
   const guid = crypto.createHash('sha256')
     .update(`dzen-vk-full:${article.link}:0`).digest('hex').slice(0, 32);
@@ -259,7 +276,7 @@ async function main() {
     return;
   }
 
-  const postIds = await publishArticle(article);
+  const postIds = await publishArticle(article, state.photoMode);
   await saveState(state, article.link, postIds);
   console.log(`Published one standalone VK post with article photos and subscription CTA: ${article.title}`);
 }
