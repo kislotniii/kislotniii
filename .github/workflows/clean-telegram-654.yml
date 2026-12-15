@@ -1,0 +1,68 @@
+name: Remove two stray photo captions from Telegram post 654
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/clean-telegram-654.yml']
+permissions:
+  contents: read
+jobs:
+  edit:
+    if: github.run_attempt == '1' && github.event.before == '62ecf8afb7f89892086574bac91aab7d2c99abef'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            scripts/publish-telegram.mjs
+            scripts/publish-vk.mjs
+            scripts/telegram-queue.mjs
+            telegram-state.json
+            feed.xml
+            assets/395e9a343a12c7e7867981f4.png
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify the original article and cover
+        run: |
+          sha256sum --check <<'CHECK'
+          95a0cd069a33b544cf7b6134bd5730881200b8118063ff10db261aa6fa5ca2a3  scripts/publish-vk.mjs
+          d74be4b4d663dde270090d574e12275f6c3c90aefaa73070b23390e2cbf0173d  scripts/publish-telegram.mjs
+          a6acc79f863821975f2f5c78055d99e1288450e22409a710c765a383d8dd646d  scripts/telegram-queue.mjs
+          2c70debcd565437ab8c55f3087cf97049013da37fc5ba8505b1b997a49ec6849  feed.xml
+          52e5be2191248b689e67323a34119e4776c2c3522fb5beebb671d5e05e2bbc27  assets/395e9a343a12c7e7867981f4.png
+          CHECK
+      - name: Edit only message 654 and check all text and the photo
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import { createHash } from 'node:crypto';
+          import assert from 'node:assert/strict';
+          import { parseFeed } from './scripts/publish-vk.mjs';
+          import { buildForm } from './scripts/publish-telegram.mjs';
+          const state=JSON.parse(fs.readFileSync('telegram-state.json','utf8'));
+          const article=parseFeed(fs.readFileSync('feed.xml','utf8'));
+          assert.equal(article.link,'https://dzen.ru/a/ax7_rypwxEarWvVJ');
+          assert.equal(state.sent[article.link],654);
+          const form=await buildForm(article);
+          assert.equal(form.get('chat_id'),'@kontrastyepox');
+          assert.equal(createHash('sha256').update(form.get('rich_message')).digest('hex'),'b1e29f0aec09dc58691382b51f38c73535831ce98653a68da5ecd7daed90e38e');
+          const expected=JSON.parse(form.get('rich_message')).blocks;
+          form.set('message_id','654');
+          const token=process.env.TOKEN;
+          assert.ok(token);
+          const res=await fetch('https://api.telegram.org/bot'+token+'/editMessageText',{
+            body:form,method:'POST',redirect:'error',signal:AbortSignal.timeout(60000)
+          }).catch(()=>{throw Error('Edit result unknown');});
+          const data=await res.json();
+          if(!data.ok) throw Error(String(data.description || res.status).replaceAll(token,'[redacted]').slice(0,130));
+          const actual=data.result?.rich_message?.blocks||[];
+          const plain=t=>typeof t==='string'?t:Array.isArray(t)?t.map(plain).join(''):t?.text?plain(t.text):'';
+          const matched=actual.length===expected.length&&actual.every((b,i)=>b.type===expected[i].type&&plain(b.text)===plain(expected[i].text));
+          console.log('Edit receipt',JSON.stringify({id:data.result.message_id,channel:data.result.chat?.username,matched,cover:!!actual[0]?.photo?.length,paragraphs:actual.filter(b=>b.type==='paragraph').length,footer:JSON.stringify(actual.at(-1)||{}).includes('https://t.me/kontrastyepox')}));
+          assert.ok(data.result.message_id===654&&matched&&actual[0]?.photo?.length);
+          NODE
