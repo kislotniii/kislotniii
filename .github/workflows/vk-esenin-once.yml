@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.run_attempt == '1' && github.event.before == 'bd5c116af4c06fa11c1c927341cae2efe391ad39'
+    if: github.run_attempt == '1' && github.event.before == 'f2039382dd8db9051e4d5028fabd2da454668d7f'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -35,7 +35,12 @@ jobs:
           52e5be2191248b689e67323a34119e4776c2c3522fb5beebb671d5e05e2bbc27  assets/395e9a343a12c7e7867981f4.png
           28f80eea92587bacdbe0c1926feb6476450fd89df3e18492b5904b1c1eab285b  assets/d3b1694de7928a8b4f45d438.png
           CHECK
-          # The upload endpoint may return a numeric zero server ID.
+          # A nonempty image is required for each attachment, before wall.post.
+          if ! command -v convert >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
+          fi
+          convert assets/d3b1694de7928a8b4f45d438.png -sampling-factor 4:4:4 -quality 97 /tmp/portrait.jpg
+          test "$(identify -format '%wx%h' /tmp/portrait.jpg)" = "1150x1200"
           node --input-type=module <<'NODE'
           import fs from 'node:fs';
           const path = 'scripts/publish-vk.mjs';
@@ -49,7 +54,20 @@ jobs:
             }));
             if (!response.ok || uploaded.server == null || !uploaded.photo || uploaded.photo === '[]' || !uploaded.hash) {`
           );
-          fs.writeFileSync(path, code);
+          fs.writeFileSync(path, code.replace(
+            'attachments.push(await imageAttachment(url, mode));',
+            `if (attachments.length) await new Promise(resolve => setTimeout(resolve, 5000));
+            console.log('Uploading image', attachments.length+1);
+            try {
+              attachments.push(await imageAttachment(url, mode));
+            } catch (err) {
+              if (!url.endsWith('/d3b1694de7928a8b4f45d438.png') || err.message !== 'VK image upload failed: HTTP 200') throw err;
+              console.log('Upload returned no portrait, using JPEG at original dimensions');
+              await new Promise(resolve => setTimeout(resolve, 5000));
+              await fs.copyFile('/tmp/portrait.jpg','assets/portrait.jpg');
+              attachments.push(await imageAttachment(url.replace('d3b1694de7928a8b4f45d438.png', 'portrait.jpg'), mode));
+            }`
+          ));
           NODE
       - name: Confirm the preview and publish one wall post
         env:
