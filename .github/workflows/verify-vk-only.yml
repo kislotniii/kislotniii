@@ -18,6 +18,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts/verify-vk.mjs
+            vk-check.json
+          sparse-checkout-cone-mode: false
 
       - uses: actions/setup-node@v4
         with:
@@ -29,6 +34,51 @@ jobs:
           VK_USER_ACCESS_TOKEN: ${{ secrets.VK_USER_ACCESS_TOKEN || secrets.VK_TOKEN_SECRET }}
           VK_GROUP_ID: '240532552'
         run: node scripts/verify-vk.mjs
+
+      - name: Check VK photo permissions without uploading or publishing
+        env:
+          COMMUNITY: ${{ secrets.VK_ACCESS_TOKEN }}
+          PHOTO: ${{ secrets.VK_USER_ACCESS_TOKEN || secrets.VK_TOKEN_SECRET }}
+          VK_GROUP_ID: '240532552'
+        run: |
+          node --input-type=module <<'NODE'
+          const group_id = process.env.VK_GROUP_ID;
+          // Only report capabilities and public attachment counts. Never print VK responses.
+          async function check(key, method, params, summarize) {
+            const access_token = process.env[key];
+            if (!access_token) return;
+            const label = 'VK check ' + key + ' ' + method;
+            try {
+              const res = await fetch('https://api.vk.com/method/' + method, {
+                method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+                body: new URLSearchParams({ ...params, access_token, v: '5.199' }),
+              });
+              const data = await res.json();
+              if (!res.ok || data.error || !data.response) {
+                console.log(label, 'HTTP', res.status, 'VK error', Number(data.error?.error_code));
+                return;
+              }
+              console.log(label, JSON.stringify(summarize(data.response)));
+            } catch {
+              console.log(label, 'request failed');
+            }
+          }
+          const hasServer = result => ({ available: Boolean(result.upload_url) });
+          for (const key of ['COMMUNITY', 'PHOTO']) {
+            await check(key, 'photos.getWallUploadServer', { group_id }, hasServer);
+            await check(key, 'photos.getMessagesUploadServer', {}, hasServer);
+            await new Promise(resolve => setTimeout(resolve, 600));
+            // Compare previous automatic posts with a manually published example.
+            const ids = [124, 125, 131];
+            const posts = ids.map(id => '-' + group_id + '_' + id).join(',');
+            await check(key, 'wall.getById', { posts }, data =>
+              (data.items || data).filter(p => ids.includes(p.id)).map(p => ({
+                id: p.id, characters: p.text?.length,
+                photos: (p.attachments || []).filter(a => a.type === 'photo').length,
+              })));
+            await new Promise(resolve => setTimeout(resolve, 600));
+          }
+          NODE
 
       - name: Save verification result
         run: |
@@ -42,4 +92,3 @@ jobs:
           git commit -m "Verify VK secret after setup"
           git push
 
-# verification trigger
