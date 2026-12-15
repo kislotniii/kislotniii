@@ -25,6 +25,8 @@ function mockVK(t, { failImage = false, postId = 123 } = {}) {
     const params = options.body instanceof URLSearchParams ? Object.fromEntries(options.body) : {};
     calls.push({ url, params });
     const json = (data) => Response.json(data);
+    if (url.endsWith('/photos.getMessagesUploadServer')) return json({ response: { upload_url: 'https://upload.test/' } });
+    if (url.endsWith('/photos.saveMessagesPhoto')) return json({ response: [{ owner_id: -240532552, id: ++saved, access_key: 'example' }] });
     if (url.endsWith('/photos.getWallUploadServer')) return json({ response: { upload_url: 'https://upload.test/' } });
     if (url.startsWith('https://images.test/')) {
       return new Response('image', { status: failImage ? 503 : 200, headers: { 'content-type': 'image/jpeg' } });
@@ -119,4 +121,24 @@ test('a previously published article is skipped and its state is preserved', asy
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test('community mode saves attachments and sends one post, never messages', async (t) => {
+  const calls = mockVK(t);
+  const state = nextState({ photoMode: 'community' }, 'older', [101]);
+  await publishArticle(article, state.photoMode);
+  const api = calls.filter(c => c.url.startsWith('https://api.vk.com/'));
+  assert.deepEqual(api.map(c => c.url.split('/').pop()), [
+    'photos.getMessagesUploadServer', 'photos.saveMessagesPhoto',
+    'photos.getMessagesUploadServer', 'photos.saveMessagesPhoto', 'wall.post'
+  ]);
+  assert.ok(api.every(c => c.params.access_token === 'test-group-token'));
+  assert.equal(api.at(-1).params.attachments, 'photo-240532552_1_example,photo-240532552_2_example');
+  assert.equal(api.at(-1).params.message, buildMessage(article));
+});
+
+test('failed community photo upload stops before posting', async t => {
+  const calls = mockVK(t, { failImage: true });
+  await assert.rejects(publishArticle(article, 'community'), /Image download failed/);
+  assert.ok(!calls.some(c => c.url.endsWith('/wall.post')));
 });
