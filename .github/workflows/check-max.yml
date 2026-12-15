@@ -1,32 +1,64 @@
-name: Check MAX connectivity without posting
+name: Dzen to MAX
 on:
   workflow_dispatch:
   push:
-    paths: ['.github/workflows/check-max.yml']
     branches: [main]
-permissions: {}
+    paths: ['.github/workflows/check-max.yml']
+  workflow_run:
+    workflows: ['Dzen to Telegram']
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: write
+concurrency:
+  group: dzen-max-only
+  cancel-in-progress: false
+
 jobs:
-  check:
+  max:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 10
     steps:
+      - name: Check whether MAX is connected
+        id: setup
+        env:
+          KEY: ${{ secrets.MAX_BOT_TOKEN }}
+        run: |
+          if [ -n "$KEY" ]; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'MAX token not configured. Posting is off.'
+          fi
+      - uses: actions/checkout@v4
+        if: steps.setup.outputs.ready == 'true' || github.event_name != 'workflow_run'
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        if: steps.setup.outputs.ready == 'true' || github.event_name != 'workflow_run'
+        with:
+          node-version: '22'
+      - name: Install article renderer
+        if: steps.setup.outputs.ready == 'true' || github.event_name != 'workflow_run'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          npm install --ignore-scripts --no-fund --no-audit
+      - name: Check layout and simulate MAX without publishing
+        if: github.event_name != 'workflow_run'
+        run: node --test tests/max.test.mjs
       - name: Fetch and verify the certificate required by MAX
+        if: steps.setup.outputs.ready == 'true' || github.event_name != 'workflow_run'
         run: |
           curl --proto '=https' -fsS --max-time 20 --retry 2 https://gu-st.ru/content/Other/doc/russian_trusted_root_ca.cer -o "$RUNNER_TEMP/max-ca.pem"
           openssl x509 -in "$RUNNER_TEMP/max-ca.pem" -outform DER > "$RUNNER_TEMP/max-ca.der"
           echo "d26d2d0231b7c39f92cc738512ba54103519e4405d68b5bd703e9788ca8ecf31  $RUNNER_TEMP/max-ca.der" | sha256sum -c -
           openssl x509 -in "$RUNNER_TEMP/max-ca.der" -inform DER -out "$RUNNER_TEMP/max-ca.pem"
-      - name: Check HTTPS connectivity and bot authentication
+      - name: Check MAX or post a new article after a feed update
+        if: steps.setup.outputs.ready == 'true' || github.event_name != 'workflow_run'
         env:
           NODE_EXTRA_CA_CERTS: ${{ runner.temp }}/max-ca.pem
+          MAX_CHECK_ONLY: ${{ github.event_name != 'workflow_run' }}
           MAX_BOT_TOKEN: ${{ secrets.MAX_BOT_TOKEN }}
-        run: |
-          node --input-type=module <<'NODE'
-          const key=process.env.MAX_BOT_TOKEN;
-          console.log('MAX token configured:',Boolean(key));
-          const response=await fetch('https://platform-api2.max.ru/me',{
-            headers:key ? { Authorization:key } : {}, redirect:'error', signal:AbortSignal.timeout(15000)
-          }).catch(e=>{throw Error('MAX connection: '+(e.cause?.code || e.name))});
-          console.log('MAX HTTP',response.status);
-          if (key && !(response.ok && (await response.json()).is_bot)) throw Error('Invalid MAX credentials');
-          NODE
+          MAX_CHAT_ID: ${{ secrets.MAX_CHAT_ID }}
+        run: node scripts/publish-max.mjs
