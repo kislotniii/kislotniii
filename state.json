@@ -435,7 +435,9 @@
     "https://dzen.ru/a/aykmziILVjypeTXY",
     "https://dzen.ru/a/aykZPgYkADDd802-",
     "https://dzen.ru/a/aykpwlVp6wnDdBwD",
-    "https://dzen.ru/a/ayrWGlbvZk7eNKgw"
+    "https://dzen.ru/a/ayrWGlbvZk7eNKgw",
+    "https://dzen.ru/a/ayrbuaPYkHBbey-_",
+    "https://dzen.ru/a/ayrZ13BmVS4ayqEP"
   ],
   "items": [
     {
@@ -461,6 +463,16 @@
     },
     {
       "url": "https://dzen.ru/a/ayrWGlbvZk7eNKgw",
+      "title": "Статья",
+      "image": ""
+    },
+    {
+      "url": "https://dzen.ru/a/ayrZ13BmVS4ayqEP",
+      "title": "Статья",
+      "image": ""
+    },
+    {
+      "url": "https://dzen.ru/a/ayrbuaPYkHBbey-_",
       "title": "Статья",
       "image": ""
     }
